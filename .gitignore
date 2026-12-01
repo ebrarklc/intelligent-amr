@@ -1,0 +1,29 @@
+# STM32CubeIDE derleme çıktıları
+Debug/
+Release/
+*.o
+*.d
+*.su
+*.cyclo
+*.elf
+*.map
+*.list
+*.bin
+*.hex
+
+# IDE kullanıcıya özel dosyalar
+.metadata/
+*.launch
+.settings/language.settings.xml
+
+# Python / ROS 2
+__pycache__/
+*.pyc
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# İşletim sistemi
+.DS_Store
+Thumbs.db
+desktop.ini
