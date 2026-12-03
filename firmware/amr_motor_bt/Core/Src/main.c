@@ -31,13 +31,34 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+/* --- PWM ve komut --- */
 #define PWM_MAX        8399
-#define DUTY_LIMIT     1.00f   /* en fazla 11 V, motor siniri 12 V */
-#define KICK_DUTY      0.80f
-#define CMD_TIMEOUT_MS 500
-#define RAMP_STEP      0.02f
-#define DEADZONE       0.30f   /* bunun altinda motor yerde donmuyor */
-#define KICK_MS        150
+#define DUTY_LIMIT     1.00f
+#define CMD_TIMEOUT_MS 1000     /* teshis: tek komut 2 sn */
+
+/* --- Yon duzeltmeleri (olculdu) --- */
+#define MOTOR_L_SIGN   (-1)
+#define MOTOR_R_SIGN   (-1)
+#define LEFT_SIGN      (+1)
+#define RIGHT_SIGN     (-1)
+
+/* --- Odometri --- */
+#define CPR            275.3f   /* tekerlek turu basina sayim */
+#define WHEEL_D        0.125f   /* tekerlek capi [m] */
+#define TRACK          0.26f    /* tekerlekler arasi [m] */
+#define M_PER_COUNT    (3.14159265f * WHEEL_D / CPR)
+#define VEL_N          5        /* hiz penceresi: 5 x 10 ms */
+
+/* --- Hiz kontrolu: PI + feedforward (yer icin ayarli) --- */
+#define CTRL_DT        0.01f    /* 100 Hz */
+#define ACC_MAX        1.5f     /* m/s^2, referans ivme siniri */
+#define KFF            0.103f   /* PWM / (m/s) */
+#define V_STATIC       0.05f    /* bu hiza kadar kademeli gecis [m/s] */
+#define U0_STATIC      0.70f    /* dururken: yerden kalkis */
+#define U0_KIN         0.30f    /* yerde hareket halinde */
+#define KP             0.80f
+#define KI             5.00f
+#define I_LIMIT        0.40f
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -54,19 +75,29 @@ TIM_HandleTypeDef htim6;
 UART_HandleTypeDef huart3;
 
 /* USER CODE BEGIN PV */
+/* --- Komut --- */
 static uint8_t           rx_byte;
 static volatile char     last_cmd    = 'S';
 static volatile uint32_t last_cmd_ms = 0;
-static volatile float    speed       = 0.60f;
-static float target_l = 0.0f, target_r = 0.0f;
-static float out_l    = 0.0f, out_r    = 0.0f;
-static uint32_t kick_until = 0;
+static volatile float    speed       = 0.20f;   /* m/s */
+static volatile float    target_l = 0.0f, target_r = 0.0f;
 
-static volatile int32_t enc_l_total = 0, enc_r_total = 0;  /* toplam sayim */
-static volatile int32_t enc_l_d10   = 0, enc_r_d10   = 0;  /* son 10 ms */
-static uint32_t tim2_last = 0;
-static uint16_t tim3_last = 0;
-static char     tx_buf[64];
+/* --- Encoder ve hiz --- */
+static volatile int32_t enc_l_total = 0, enc_r_total = 0;
+static volatile int32_t enc_l_d10   = 0, enc_r_d10   = 0;
+static uint32_t         tim2_last = 0;
+static uint16_t         tim3_last = 0;
+static int32_t          dl_buf[VEL_N] = {0}, dr_buf[VEL_N] = {0};
+static int              vel_i = 0;
+static volatile float   vel_l = 0.0f, vel_r = 0.0f;   /* m/s */
+
+/* --- Kontrol --- */
+static float          ref_l = 0.0f, ref_r = 0.0f;       /* rampali referans m/s */
+static float          integ_l = 0.0f, integ_r = 0.0f;   /* integral */
+static volatile float u_l = 0.0f, u_r = 0.0f;           /* uygulanan PWM */
+
+/* --- Telemetri --- */
+static char tx_buf[96];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -80,9 +111,8 @@ static void MX_TIM6_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
-
-/* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+/* ================= Yardimci ================= */
 static float clampf(float x, float lim)
 {
   if (x >  lim) return  lim;
@@ -90,9 +120,18 @@ static float clampf(float x, float lim)
   return x;
 }
 
+static float slew(float now, float target, float step)
+{
+  if (target > now + step) return now + step;
+  if (target < now - step) return now - step;
+  return target;
+}
+
+/* ================= Motor ================= */
 /* side: 0 = sol, 1 = sag.  duty: -1.0 (geri) ... +1.0 (ileri) */
 static void motor_set(int side, float duty)
 {
+  duty *= (side == 0) ? (float)MOTOR_L_SIGN : (float)MOTOR_R_SIGN;
   duty = clampf(duty, DUTY_LIMIT);
   uint32_t ccr    = (uint32_t)((duty >= 0.0f ? duty : -duty) * PWM_MAX);
   uint32_t ch_fwd = (side == 0) ? TIM_CHANNEL_1 : TIM_CHANNEL_3;  /* RPWM */
@@ -107,28 +146,7 @@ static void motor_set(int side, float duty)
   }
 }
 
-static float ramp(float now, float target)
-{
-  if (target > now + RAMP_STEP) return now + RAMP_STEP;
-  if (target < now - RAMP_STEP) return now - RAMP_STEP;
-  return target;
-}
-
-static float shape(float t)          /* olu bolgeyi atla */
-{
-  if (t == 0.0f) return 0.0f;
-  float m = (t > 0.0f) ? t : -t;
-  if (m < DEADZONE) m = DEADZONE;
-  return (t > 0.0f) ? m : -m;
-}
-
-static float sgn_kick(float t)
-{
-  if (t > 0.0f) return  KICK_DUTY;
-  if (t < 0.0f) return -KICK_DUTY;
-  return 0.0f;
-}
-
+/* ================= Komutlar ================= */
 static int is_move_cmd(char c)
 {
   switch (c) {
@@ -140,6 +158,7 @@ static int is_move_cmd(char c)
   }
 }
 
+/* Harfi tekerlek hedef hizlarina (m/s) cevir */
 static void apply_command(char c)
 {
   float s = speed;
@@ -156,6 +175,72 @@ static void apply_command(char c)
   }
 }
 
+/* ================= Encoder ve hiz ================= */
+/* 100 Hz: encoder oku, isaret duzelt, 50 ms pencereyle hiz hesapla */
+static void encoder_update(void)
+{
+  uint32_t c2 = __HAL_TIM_GET_COUNTER(&htim2);
+  int32_t  dl = (int32_t)(c2 - tim2_last) * LEFT_SIGN;
+  tim2_last = c2;
+
+  uint16_t c3 = (uint16_t)__HAL_TIM_GET_COUNTER(&htim3);
+  int32_t  dr = (int32_t)(int16_t)(c3 - tim3_last) * RIGHT_SIGN;
+  tim3_last = c3;
+
+  enc_l_total += dl;  enc_l_d10 = dl;
+  enc_r_total += dr;  enc_r_d10 = dr;
+
+  dl_buf[vel_i] = dl;
+  dr_buf[vel_i] = dr;
+  vel_i = (vel_i + 1) % VEL_N;
+
+  int32_t sl = 0, sr = 0;
+  for (int i = 0; i < VEL_N; i++) { sl += dl_buf[i]; sr += dr_buf[i]; }
+  vel_l = (float)sl * M_PER_COUNT / (VEL_N * 0.01f);
+  vel_r = (float)sr * M_PER_COUNT / (VEL_N * 0.01f);
+}
+
+/* ================= Hiz kontrolu ================= */
+/* Tek tekerlek: PI + feedforward. ref ve vel m/s, cikis PWM (-1..1) */
+static float wheel_pi(float ref, float vel, float *integ)
+{
+	  if (ref == 0.0f) {          /* hedef sifir: motoru birak, integrali sifirla */
+	    *integ = 0.0f;
+	    return 0.0f;
+	  }
+  float e  = ref - vel;
+  float av = (vel >= 0.0f) ? vel : -vel;
+
+  /* kalkis anindaki integral sismesini onle: tekerlek donmeye baslayinca biriktir */
+  if (av >= V_STATIC) {
+    *integ += KI * e * CTRL_DT;
+    if (*integ >  I_LIMIT) *integ =  I_LIMIT;
+    if (*integ < -I_LIMIT) *integ = -I_LIMIT;
+  }
+
+  /* surtunme: hiz 0 iken U0_STATIC, V_STATIC'e kadar kademeli U0_KIN'e iner */
+  float k  = (av < V_STATIC) ? (1.0f - av / V_STATIC) : 0.0f;
+  float u0 = U0_KIN + (U0_STATIC - U0_KIN) * k;
+
+  float ff = 0.0f;
+  if (ref >  0.005f) ff =  u0 + KFF * ref;
+  if (ref < -0.005f) ff = -u0 + KFF * ref;
+
+  return ff + KP * e + *integ;
+}
+
+/* 100 Hz: referansi yumusat, PI hesapla, motorlari sur */
+static void control_update(void)
+{
+  ref_l = slew(ref_l, target_l, ACC_MAX * CTRL_DT);
+  ref_r = slew(ref_r, target_r, ACC_MAX * CTRL_DT);
+  u_l = wheel_pi(ref_l, vel_l, &integ_l);
+  u_r = wheel_pi(ref_r, vel_r, &integ_r);
+  motor_set(0, u_l);
+  motor_set(1, u_r);
+}
+
+/* ================= HAL geri cagirmalari ================= */
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -164,9 +249,9 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
   if (huart->Instance == USART3) {
     char c = (char)rx_byte;
     if (c >= '0' && c <= '9') {
-      speed = 0.40f + (float)(c - '0') * 0.06f;   /* 0.40 ... 0.94 */
+      speed = 0.30f + (float)(c - '0') * 0.08f;   /* 0.30 ... 1.02 m/s */
     } else if (c == 'q') {
-      speed = 1.00f;
+      speed = 1.20f;
     } else if (is_move_cmd(c)) {
       last_cmd    = c;
       last_cmd_ms = HAL_GetTick();
@@ -181,32 +266,12 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     HAL_UART_Receive_IT(&huart3, &rx_byte, 1);
   }
 }
-#ifdef __cplusplus
-}
-#endif
 
-/* 100 Hz: encoder sayaclarini oku, farki topla */
-static void encoder_update(void)
-{
-  uint32_t c2 = __HAL_TIM_GET_COUNTER(&htim2);       /* TIM2 32 bit */
-  int32_t  dl = (int32_t)(c2 - tim2_last);
-  tim2_last = c2;
-
-  uint16_t c3 = (uint16_t)__HAL_TIM_GET_COUNTER(&htim3);  /* TIM3 16 bit */
-  int16_t  dr = (int16_t)(c3 - tim3_last);            /* tasma guvenli */
-  tim3_last = c3;
-
-  enc_l_total += dl;  enc_l_d10 = dl;
-  enc_r_total += dr;  enc_r_d10 = dr;
-}
-
-#ifdef __cplusplus
-extern "C" {
-#endif
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
   if (htim->Instance == TIM6) {
     encoder_update();
+    control_update();
   }
 }
 #ifdef __cplusplus
@@ -249,21 +314,28 @@ int main(void)
   MX_TIM3_Init();
   MX_TIM6_Init();
   /* USER CODE BEGIN 2 */
+  /* PWM: dort kanal, motorlar durur halde baslar */
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_3);
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_4);
   motor_set(0, 0.0f);
   motor_set(1, 0.0f);
-  HAL_UART_Receive_IT(&huart3, &rx_byte, 1);
-  uint32_t t_ramp = HAL_GetTick();
 
+  /* Bluetooth komutlari */
+  HAL_UART_Receive_IT(&huart3, &rx_byte, 1);
+
+  /* Encoder'lar */
   HAL_TIM_Encoder_Start(&htim2, TIM_CHANNEL_ALL);
   HAL_TIM_Encoder_Start(&htim3, TIM_CHANNEL_ALL);
   tim2_last = __HAL_TIM_GET_COUNTER(&htim2);
   tim3_last = (uint16_t)__HAL_TIM_GET_COUNTER(&htim3);
+
+  /* 100 Hz kontrol dongusu */
   HAL_TIM_Base_Start_IT(&htim6);
+
   uint32_t t_tx = HAL_GetTick();
+  HAL_UART_Transmit(&huart3, (uint8_t *)"BOOT\r\n", 6, 50);
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -273,39 +345,25 @@ int main(void)
     /* USER CODE END WHILE */
 
 	    /* USER CODE BEGIN 3 */
+	    /* Bluetooth alimi her zaman acik kalsin (durmussa yeniden baslat) */
+	    if (huart3.RxState == HAL_UART_STATE_READY) {
+	      HAL_UART_Receive_IT(&huart3, &rx_byte, 1);
+	    }
+
 	    if (HAL_GetTick() - last_cmd_ms > CMD_TIMEOUT_MS) {
 	      apply_command('S');
 	    } else {
 	      apply_command(last_cmd);
 	    }
 
-	    if (HAL_GetTick() - t_ramp >= 10) {
-	      t_ramp = HAL_GetTick();
-	      float tl = shape(target_l);
-	      float tr = shape(target_r);
-
-	      /* duruyorken yeni hareket geldiyse: kalkis takviyesi baslat */
-	      if (out_l == 0.0f && out_r == 0.0f && (tl != 0.0f || tr != 0.0f)) {
-	        kick_until = HAL_GetTick() + KICK_MS;
-	      }
-
-	      if (HAL_GetTick() < kick_until) {
-	        out_l = sgn_kick(tl);
-	        out_r = sgn_kick(tr);
-	      } else {
-	        out_l = ramp(out_l, tl);
-	        out_r = ramp(out_r, tr);
-	      }
-	      motor_set(0, out_l);
-	      motor_set(1, out_r);
-	    }
-
-	    /* 5 Hz telemetri: sayimlari Bluetooth'tan gonder */
-	    if (HAL_GetTick() - t_tx >= 200) {
+	    /* 5 Hz telemetri: kesmeyle, beklemeden gonder */
+	    if (HAL_GetTick() - t_tx >= 200 && huart3.gState == HAL_UART_STATE_READY) {
 	      t_tx = HAL_GetTick();
-	      int n = snprintf(tx_buf, sizeof(tx_buf), "L=%ld R=%ld\r\n",
-	                       (long)enc_l_total, (long)enc_r_total);
-	      HAL_UART_Transmit(&huart3, (uint8_t *)tx_buf, (uint16_t)n, 50);
+	      int n = snprintf(tx_buf, sizeof(tx_buf),
+	                       "TL=%d VL=%d UL=%d | TR=%d VR=%d UR=%d\r\n",
+	                       (int)(ref_l * 1000), (int)(vel_l * 1000), (int)(u_l * 1000),
+	                       (int)(ref_r * 1000), (int)(vel_r * 1000), (int)(u_r * 1000));
+	      HAL_UART_Transmit_IT(&huart3, (uint8_t *)tx_buf, (uint16_t)n);
 	    }
 	  }
 	  /* USER CODE END 3 */
