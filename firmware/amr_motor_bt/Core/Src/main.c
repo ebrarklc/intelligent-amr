@@ -22,6 +22,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
+#include <math.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -44,21 +45,21 @@
 
 /* --- Odometri --- */
 #define CPR            275.3f   /* tekerlek turu basina sayim */
-#define WHEEL_D        0.125f   /* tekerlek capi [m] */
+#define WHEEL_D        0.1276f  /* tekerlek capi [m], kalibre edildi (1 m itme testi) */
 #define TRACK          0.26f    /* tekerlekler arasi [m] */
 #define M_PER_COUNT    (3.14159265f * WHEEL_D / CPR)
 #define VEL_N          5        /* hiz penceresi: 5 x 10 ms */
 
 /* --- Hiz kontrolu: PI + feedforward (yer icin ayarli) --- */
 #define CTRL_DT        0.01f    /* 100 Hz */
-#define ACC_MAX        1.5f     /* m/s^2, referans ivme siniri */
+#define ACC_MAX        1.0f     /* m/s^2, referans ivme siniri */
 #define KFF            0.103f   /* PWM / (m/s) */
 #define V_STATIC       0.05f    /* bu hiza kadar kademeli gecis [m/s] */
 #define U0_STATIC      0.70f    /* dururken: yerden kalkis */
 #define U0_KIN         0.30f    /* yerde hareket halinde */
-#define KP             0.80f
-#define KI             5.00f
-#define I_LIMIT        0.40f
+#define KP             1.00f
+#define KI             3.00f
+#define I_LIMIT        0.20f
 
 /* --- Hizli mod (dogrudan PWM) --- */
 #define FAST_RAMP      0.03f    /* 10 ms'de en fazla PWM degisimi */
@@ -103,6 +104,9 @@ static volatile float u_l = 0.0f, u_r = 0.0f;           /* uygulanan PWM */
 static char tx_buf[96];
 
 static volatile uint8_t fast_mode = 0;   /* 0: PID, 1: hizli mod */
+
+/* --- Odometri --- */
+static volatile float odom_x = 0.0f, odom_y = 0.0f, odom_th = 0.0f;   /* m, m, rad */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -116,6 +120,8 @@ static void MX_TIM6_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
+
+/* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 /* ================= Yardimci ================= */
 static float clampf(float x, float lim)
@@ -203,6 +209,18 @@ static void encoder_update(void)
   for (int i = 0; i < VEL_N; i++) { sl += dl_buf[i]; sr += dr_buf[i]; }
   vel_l = (float)sl * M_PER_COUNT / (VEL_N * 0.01f);
   vel_r = (float)sr * M_PER_COUNT / (VEL_N * 0.01f);
+
+  /* Odometri: diferansiyel surus (orta nokta yontemi) */
+  float ds_l = (float)dl * M_PER_COUNT;
+  float ds_r = (float)dr * M_PER_COUNT;
+  float ds   = 0.5f * (ds_r + ds_l);
+  float dth  = (ds_r - ds_l) / TRACK;
+  float tm   = odom_th + 0.5f * dth;
+  odom_x  += ds * cosf(tm);
+  odom_y  += ds * sinf(tm);
+  odom_th += dth;
+  if (odom_th >  3.14159265f) odom_th -= 6.2831853f;
+  if (odom_th < -3.14159265f) odom_th += 6.2831853f;
 }
 
 /* ================= Hiz kontrolu ================= */
@@ -282,6 +300,8 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
       fast_mode = 1;                              /* hizli mod */
     } else if (c == 'x') {
       fast_mode = 0;                              /* PID modu */
+    } else if (c == 'Z') {
+      odom_x = 0.0f; odom_y = 0.0f; odom_th = 0.0f;   /* odometriyi sifirla */
     } else if (is_move_cmd(c)) {
       last_cmd    = c;
       last_cmd_ms = HAL_GetTick();
@@ -289,7 +309,6 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     HAL_UART_Receive_IT(&huart3, &rx_byte, 1);
   }
 }
-
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
   if (huart->Instance == USART3) {
@@ -374,7 +393,7 @@ int main(void)
   {
     /* USER CODE END WHILE */
 
-	    /* USER CODE BEGIN 3 */
+    /* USER CODE BEGIN 3 */
 	    /* Bluetooth alimi her zaman acik kalsin (durmussa yeniden baslat) */
 	    if (huart3.RxState == HAL_UART_STATE_READY) {
 	      HAL_UART_Receive_IT(&huart3, &rx_byte, 1);
@@ -390,14 +409,16 @@ int main(void)
 	    if (HAL_GetTick() - t_tx >= 200 && huart3.gState == HAL_UART_STATE_READY) {
 	      t_tx = HAL_GetTick();
 	      int n = snprintf(tx_buf, sizeof(tx_buf),
-	                       "TL=%d VL=%d UL=%d | TR=%d VR=%d UR=%d\r\n",
-	                       (int)(ref_l * 1000), (int)(vel_l * 1000), (int)(u_l * 1000),
-	                       (int)(ref_r * 1000), (int)(vel_r * 1000), (int)(u_r * 1000));
+	                       "X=%d Y=%d A=%d | VL=%d VR=%d\r\n",
+	                       (int)(odom_x * 1000), (int)(odom_y * 1000),
+	                       (int)(odom_th * 57.2958f),
+	                       (int)(vel_l * 1000), (int)(vel_r * 1000));
 	      HAL_UART_Transmit_IT(&huart3, (uint8_t *)tx_buf, (uint16_t)n);
 	    }
 	  }
-	  /* USER CODE END 3 */
+  /* USER CODE END 3 */
 }
+
 /**
   * @brief System Clock Configuration
   * @retval None
@@ -648,7 +669,7 @@ static void MX_TIM6_Init(void)
   htim6.Instance = TIM6;
   htim6.Init.Prescaler = 8399;
   htim6.Init.CounterMode = TIM_COUNTERMODE_UP;
-  htim6.Init.Period = 100;
+  htim6.Init.Period = 99;
   htim6.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
   if (HAL_TIM_Base_Init(&htim6) != HAL_OK)
   {
