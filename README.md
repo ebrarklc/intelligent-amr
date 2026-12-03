@@ -13,8 +13,8 @@ Bu proje, ortamın haritasını çıkarabilen, engellerden kaçınabilen ve iler
 | # | Modül | Durum | Doküman |
 |---|---|---|---|
 | 1 | Telefon kontrollü sürüş (STM32 + BTS7960 + Bluetooth) | ✅ Tamamlandı | [docs/modules/01-telefon-kontrollu-surus.md](docs/modules/01-telefon-kontrollu-surus.md) |
-| 2 | Encoder okuma + PID hız kontrolü | ⏳ Sırada | — |
-| 3 | STM32 ↔ ROS 2 köprüsü, odometri | — | — |
+| 2 | Encoder okuma + PI hız kontrolü | ✅ Tamamlandı | [docs/modules/02-encoder-pid.md](docs/modules/02-encoder-pid.md) |
+| 3 | STM32 ↔ ROS 2 köprüsü, odometri | ⏳ Sırada | — |
 | 4 | URDF ve Gazebo dijital ikizi | — | — |
 | 5 | IMU + EKF sensör füzyonu | — | — |
 | 6 | LiDAR + SLAM Toolbox ile haritalama | — | — |
@@ -64,25 +64,26 @@ intelligent-amr/
 │   ├── modules/        # her modülün dokümanı
 │   └── images/         # fotoğraflar ve şemalar
 ├── firmware/
-│   └── amr_motor_bt/   # STM32CubeIDE projesi (Modül 1)
+│   └── amr_motor_bt/   # STM32CubeIDE projesi (Modül 1–2)
 ├── ros2_ws/
 │   └── src/            # ROS 2 paketleri (Modül 3+)
 └── hardware/           # CAD, bağlantı şemaları
 ```
 
-## Hızlı başlangıç (Modül 1)
+## Hızlı başlangıç
 
 1. `firmware/amr_motor_bt` klasörünü STM32CubeIDE'de **File → Import → Existing Projects into Workspace** ile aç.
 2. **Pil takılı değilken** kartı USB ile bağla ve **Run** ile yükle.
 3. USB'yi çıkar, pili tak, telefonda HC-06 ile eşleş ve "Arduino Bluetooth RC Car" uygulamasından bağlan.
+4. Robot varsayılan olarak **PID modunda** (kontrollü, m/s cinsinden hız). Uygulamadaki ekstra düğme (`X`) **hızlı moda**, (`x`) tekrar PID moduna geçirir.
 
-Ayrıntılar ve bağlantı tabloları: [Modül 1 dokümanı](docs/modules/01-telefon-kontrollu-surus.md).
+Ayrıntılar: [Modül 1](docs/modules/01-telefon-kontrollu-surus.md) · [Modül 2](docs/modules/02-encoder-pid.md)
 
 ## Güvenlik
 
 - USB ve pil aynı anda takılmaz.
 - İlk her testte tekerlekler havada olur.
-- Firmware, 0,5 saniye komut gelmezse motorları durdurur.
+- Firmware, 1 saniye komut gelmezse motorları durdurur.
 - LiPo pil hücre başına 3,5 V'un altına düşürülmez ve şarjı balanslı şarj cihazıyla yapılır.
 
 ## Lisans
