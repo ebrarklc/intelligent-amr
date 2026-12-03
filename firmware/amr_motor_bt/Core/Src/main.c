@@ -59,6 +59,9 @@
 #define KP             0.80f
 #define KI             5.00f
 #define I_LIMIT        0.40f
+
+/* --- Hizli mod (dogrudan PWM) --- */
+#define FAST_RAMP      0.03f    /* 10 ms'de en fazla PWM degisimi */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -79,7 +82,7 @@ UART_HandleTypeDef huart3;
 static uint8_t           rx_byte;
 static volatile char     last_cmd    = 'S';
 static volatile uint32_t last_cmd_ms = 0;
-static volatile float    speed       = 0.20f;   /* m/s */
+static volatile float    speed       = 0.30f;   /* m/s */
 static volatile float    target_l = 0.0f, target_r = 0.0f;
 
 /* --- Encoder ve hiz --- */
@@ -98,6 +101,8 @@ static volatile float u_l = 0.0f, u_r = 0.0f;           /* uygulanan PWM */
 
 /* --- Telemetri --- */
 static char tx_buf[96];
+
+static volatile uint8_t fast_mode = 0;   /* 0: PID, 1: hizli mod */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -230,12 +235,33 @@ static float wheel_pi(float ref, float vel, float *integ)
 }
 
 /* 100 Hz: referansi yumusat, PI hesapla, motorlari sur */
+/* Hizli mod: hedef hizi (0..1.2 m/s) dogrudan PWM'e cevir (0.5..1.0) */
+static float fast_duty(float t)
+{
+  if (t == 0.0f) return 0.0f;
+  float m = (t > 0.0f) ? t : -t;
+  float d = 0.5f + 0.5f * (m / 1.2f);
+  if (d > 1.0f) d = 1.0f;
+  return (t > 0.0f) ? d : -d;
+}
+
+/* 100 Hz: secili moda gore motorlari sur */
 static void control_update(void)
 {
-  ref_l = slew(ref_l, target_l, ACC_MAX * CTRL_DT);
-  ref_r = slew(ref_r, target_r, ACC_MAX * CTRL_DT);
-  u_l = wheel_pi(ref_l, vel_l, &integ_l);
-  u_r = wheel_pi(ref_r, vel_r, &integ_r);
+  if (fast_mode) {
+    /* Hizli mod: acik cevrim, rampali PWM */
+    u_l = slew(u_l, fast_duty(target_l), FAST_RAMP);
+    u_r = slew(u_r, fast_duty(target_r), FAST_RAMP);
+    /* PID'ye donuldugunde sicrama olmasin */
+    ref_l = vel_l;  ref_r = vel_r;
+    integ_l = 0.0f; integ_r = 0.0f;
+  } else {
+    /* PID modu */
+    ref_l = slew(ref_l, target_l, ACC_MAX * CTRL_DT);
+    ref_r = slew(ref_r, target_r, ACC_MAX * CTRL_DT);
+    u_l = wheel_pi(ref_l, vel_l, &integ_l);
+    u_r = wheel_pi(ref_r, vel_r, &integ_r);
+  }
   motor_set(0, u_l);
   motor_set(1, u_r);
 }
@@ -252,6 +278,10 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
       speed = 0.30f + (float)(c - '0') * 0.08f;   /* 0.30 ... 1.02 m/s */
     } else if (c == 'q') {
       speed = 1.20f;
+    } else if (c == 'X') {
+      fast_mode = 1;                              /* hizli mod */
+    } else if (c == 'x') {
+      fast_mode = 0;                              /* PID modu */
     } else if (is_move_cmd(c)) {
       last_cmd    = c;
       last_cmd_ms = HAL_GetTick();
