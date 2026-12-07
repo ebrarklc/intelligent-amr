@@ -27,3 +27,6 @@ ros2_ws/log/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# vcs import ile cekilen dis paketler (amr.repos)
+ros2_ws/src/sllidar_ros2/

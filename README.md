@@ -4,7 +4,7 @@
 
 <p align="center">
   <img src="docs/images/robot-modul3-ust.jpg" alt="Robot, Modül 3 sonunda" width="360">
-  <img src="docs/images/modul3-rviz-iz.png" alt="RViz'de robot modeli ve odometri izi" width="430">
+  <img src="docs/images/modul4-lab-v2.png" alt="Robotun çıkardığı laboratuvar haritası" width="300">
 </p>
 
 Bu proje, ortamın haritasını çıkarabilen, engellerden kaçınabilen ve ileride sesli komutlarla görev alabilen bir otonom mobil robotu (AMR) **modül modül** geliştirir. Her modül kendi başına çalışan, test edilmiş ve belgelenmiş bir adımdır. Bir modülün geçiş testi başarılı olmadan bir sonrakine geçilmez.
@@ -13,17 +13,20 @@ Bu proje, ortamın haritasını çıkarabilen, engellerden kaçınabilen ve iler
 
 | # | Modül | Durum | Doküman |
 |---|---|---|---|
-| 1 | Telefon kontrollü sürüş (STM32 + BTS7960 + Bluetooth) | ✅ Tamamlandı | [docs/modules/01-telefon-kontrollu-surus.md](docs/modules/01-telefon-kontrollu-surus.md) |
-| 2 | Encoder okuma + PI hız kontrolü | ✅ Tamamlandı | [docs/modules/02-encoder-pid.md](docs/modules/02-encoder-pid.md) |
-| 3 | STM32 ↔ ROS 2 köprüsü, odometri, URDF | ✅ Tamamlandı | [docs/modules/03-ros2-kopru-odometri.md](docs/modules/03-ros2-kopru-odometri.md) |
-| 4 | URDF ve Gazebo dijital ikizi | ⏳ Sırada | — |
-| 5 | IMU + EKF sensör füzyonu | — | — |
-| 6 | LiDAR + SLAM Toolbox ile haritalama | — | — |
-| 7 | Nav2 ile otonom navigasyon ve engelden kaçınma | — | — |
-| 8 | Frontier tabanlı otonom keşif | — | — |
-| 9 | Stereo kamera + YOLO ile nesne algılama | — | — |
-| 10 | Anlamsal haritalama | — | — |
-| 11 | LLM destekli sesli komut sistemi | — | — |
+| 1 | Telefon kontrollü sürüş (STM32 + BTS7960 + Bluetooth) | ✅ Tamamlandı | [01](docs/modules/01-telefon-kontrollu-surus.md) |
+| 2 | Encoder okuma + PI hız kontrolü | ✅ Tamamlandı | [02](docs/modules/02-encoder-pid.md) |
+| 3 | STM32 ↔ ROS 2 köprüsü, odometri, URDF | ✅ Tamamlandı | [03](docs/modules/03-ros2-kopru-odometri.md) |
+| 4 | LiDAR + SLAM Toolbox ile haritalama | ✅ Tamamlandı | [04](docs/modules/04-lidar-slam.md) |
+| 5 | Jetson Orin Nano: robot üstü bilgisayar, kablosuz çalışma | ⏳ Sırada | — |
+| 6 | Nav2 ile otonom navigasyon ve engelden kaçınma | — | — |
+| 7 | IMU (D435i) + EKF sensör füzyonu | — | — |
+| 8 | Gazebo dijital ikizi | — | — |
+| 9 | Frontier tabanlı otonom keşif | — | — |
+| 10 | Stereo derinlik kamerası (D435i) + YOLO ile nesne algılama | — | — |
+| 11 | Anlamsal haritalama | — | — |
+| 12 | LLM destekli sesli komut sistemi | — | — |
+
+Mekanik (3 katlı şasi, E-stop, ana şalter, sigorta, sensör montajları) Modül 5 ile paralel yürüyor.
 
 ## Donanım
 
@@ -38,7 +41,8 @@ Bu proje, ortamın haritasını çıkarabilen, engellerden kaçınabilen ve iler
 | Bilgisayar bağlantısı | USB CDC (STM32 CN5), sağlama toplamlı satır protokolü |
 | Kablosuz kontrol | HC-06 Bluetooth |
 | Şasi | Diferansiyel sürüş, 29,8 × 24,5 cm plaka, 127,6 mm tekerlek, 30,5 cm teker aralığı, önde sarhoş teker |
-| Planlanan sensörler | 2D LiDAR, IMU, stereo derinlik kamerası |
+| LiDAR | Slamtec RPLIDAR A3M1 (16 kHz, 10 Hz) |
+| Derinlik kamerası (planlı) | Intel RealSense D435i (dahili IMU ile) |
 
 ## Sistem mimarisi
 
@@ -62,15 +66,17 @@ Motor kontrolü ve çarpışma önleme hiçbir zaman LLM'e bağlı değildir. LL
 intelligent-amr/
 ├── README.md
 ├── LICENSE
+├── maps/               # SLAM ile çıkarılan haritalar (.pgm + .yaml)
 ├── docs/
 │   ├── modules/        # her modülün dokümanı
 │   └── images/         # fotoğraflar ve şemalar
 ├── firmware/
 │   └── amr_motor_bt/   # STM32CubeIDE projesi: motor, PID, odometri, USB
 ├── ros2_ws/
+│   ├── amr.repos           # dış paketler (sllidar_ros2)
 │   └── src/
 │       ├── amr_bridge/       # STM32 ↔ ROS 2 seri köprüsü (/cmd_vel, /odom, TF)
-│       └── amr_description/  # URDF modeli + bringup launch
+│       └── amr_description/  # URDF, bringup ve mapping launch, SLAM ayarları
 └── hardware/           # CAD, bağlantı şemaları
 ```
 
@@ -84,15 +90,17 @@ intelligent-amr/
 ### ROS 2 ile sürmek (Ubuntu 22.04 + Humble)
 
 5. Pil takılıyken kartın **alttaki micro-USB'sini (CN5)** bilgisayara bağla; Linux'ta `/dev/ttyACM0` olarak görünür.
-6. Derle ve başlat:
+6. Derle ve başlat (LiDAR USB'si de takılı):
    ```bash
    cd ros2_ws
+   vcs import src < amr.repos
    colcon build --symlink-install && source install/setup.bash
-   ros2 launch amr_description bringup.launch.py
+   ros2 launch amr_description bringup.launch.py     # robot + LiDAR + RViz
+   ros2 launch amr_description mapping.launch.py     # + SLAM: harita çıkar
    ```
 7. İkinci terminalde `ros2 run teleop_twist_keyboard teleop_twist_keyboard` ile sür. USB'den komut gelmediğinde robot telefon kumandasını dinlemeye devam eder.
 
-Ayrıntılar: [Modül 1](docs/modules/01-telefon-kontrollu-surus.md) · [Modül 2](docs/modules/02-encoder-pid.md) · [Modül 3](docs/modules/03-ros2-kopru-odometri.md)
+Ayrıntılar: [Modül 1](docs/modules/01-telefon-kontrollu-surus.md) · [Modül 2](docs/modules/02-encoder-pid.md) · [Modül 3](docs/modules/03-ros2-kopru-odometri.md) · [Modül 4](docs/modules/04-lidar-slam.md)
 
 ## Güvenlik
 
