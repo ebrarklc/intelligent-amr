@@ -1,0 +1,121 @@
+<?xml version="1.0"?>
+<!--
+  intelligent-amr robot modeli
+  Eksenler (REP-103): x ileri, y sola, z yukari.
+  base_link orijini: iki tahrik tekerinin aks ortasi (dönme merkezi).
+  base_footprint: base_link'in tam altinda, zeminde.
+  Olculer 07.12.2026'da elle olculdu (cm -> m).
+-->
+<robot name="intelligent_amr" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- ============ Olculer ============ -->
+  <!-- tahrik tekerleri -->
+  <xacro:property name="wheel_radius" value="0.0638"/>  <!-- kalibrasyon: D = 127.6 mm -->
+  <xacro:property name="wheel_width"  value="0.060"/>   <!-- lastik kalinligi 6 cm -->
+  <xacro:property name="wheel_sep"    value="0.305"/>   <!-- teker merkezleri arasi: 36.5 - 6.0 cm -->
+
+  <!-- sase plakasi -->
+  <xacro:property name="plate_len"    value="0.298"/>   <!-- on-arka -->
+  <xacro:property name="plate_wid"    value="0.245"/>   <!-- sag-sol -->
+  <xacro:property name="plate_thk"    value="0.005"/>
+  <xacro:property name="plate_z"      value="0.110"/>   <!-- plaka alt yuzu, zeminden -->
+  <xacro:property name="axle_from_rear" value="0.015"/> <!-- aks, plakanin arka kenarindan iceride -->
+
+  <!-- sarhos teker -->
+  <xacro:property name="caster_from_front" value="0.050"/>
+  <xacro:property name="caster_radius"     value="0.050"/>  <!-- yaklasik -->
+
+  <!-- LiDAR: GECICI - takildiginda olcup duzelt -->
+  <xacro:property name="lidar_x" value="0.134"/>   <!-- plaka ortasi -->
+  <xacro:property name="lidar_z" value="0.300"/>   <!-- zeminden -->
+
+  <!-- ============ Turetilen degerler ============ -->
+  <xacro:property name="plate_cx" value="${plate_len/2 - axle_from_rear}"/>
+  <xacro:property name="caster_x" value="${plate_len - axle_from_rear - caster_from_front}"/>
+
+  <!-- ============ Renkler ============ -->
+  <material name="plate_grey"><color rgba="0.80 0.80 0.82 1.0"/></material>
+  <material name="tire_black"><color rgba="0.10 0.10 0.10 1.0"/></material>
+  <material name="caster_metal"><color rgba="0.60 0.60 0.65 1.0"/></material>
+  <material name="lidar_blue"><color rgba="0.20 0.35 0.80 1.0"/></material>
+
+  <!-- ============ Govde ============ -->
+  <link name="base_footprint"/>
+
+  <link name="base_link"/>
+  <joint name="base_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 ${wheel_radius}" rpy="0 0 0"/>
+  </joint>
+
+  <link name="chassis_link">
+    <visual>
+      <geometry><box size="${plate_len} ${plate_wid} ${plate_thk}"/></geometry>
+      <material name="plate_grey"/>
+    </visual>
+    <collision>
+      <geometry><box size="${plate_len} ${plate_wid} ${plate_thk}"/></geometry>
+    </collision>
+  </link>
+  <joint name="chassis_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="chassis_link"/>
+    <origin xyz="${plate_cx} 0 ${plate_z + plate_thk/2 - wheel_radius}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ============ Tahrik tekerleri ============ -->
+  <xacro:macro name="drive_wheel" params="side y">
+    <link name="${side}_wheel_link">
+      <visual>
+        <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${wheel_radius}" length="${wheel_width}"/></geometry>
+        <material name="tire_black"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${wheel_radius}" length="${wheel_width}"/></geometry>
+      </collision>
+    </link>
+    <!-- isim, amr_bridge'in /joint_states'te yayinladigi isimle ayni olmali -->
+    <joint name="${side}_wheel_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="${side}_wheel_link"/>
+      <origin xyz="0 ${y} 0" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:drive_wheel side="left"  y="${ wheel_sep/2}"/>
+  <xacro:drive_wheel side="right" y="${-wheel_sep/2}"/>
+
+  <!-- ============ Sarhos teker ============ -->
+  <link name="caster_link">
+    <visual>
+      <geometry><sphere radius="${caster_radius}"/></geometry>
+      <material name="caster_metal"/>
+    </visual>
+    <collision>
+      <geometry><sphere radius="${caster_radius}"/></geometry>
+    </collision>
+  </link>
+  <joint name="caster_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="caster_link"/>
+    <origin xyz="${caster_x} 0 ${caster_radius - wheel_radius}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ============ LiDAR (gecici konum) ============ -->
+  <link name="lidar_link">
+    <visual>
+      <geometry><cylinder radius="0.035" length="0.04"/></geometry>
+      <material name="lidar_blue"/>
+    </visual>
+  </link>
+  <joint name="lidar_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="lidar_link"/>
+    <origin xyz="${lidar_x} 0 ${lidar_z - wheel_radius}" rpy="0 0 0"/>
+  </joint>
+
+</robot>
