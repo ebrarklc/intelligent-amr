@@ -26,8 +26,9 @@
   <xacro:property name="caster_radius"     value="0.050"/>  <!-- yaklasik -->
 
   <!-- LiDAR: GECICI - takildiginda olcup duzelt -->
-  <xacro:property name="lidar_x" value="0.134"/>   <!-- plaka ortasi -->
-  <xacro:property name="lidar_z" value="0.300"/>   <!-- zeminden -->
+  <xacro:property name="lidar_x" value="0.170"/>   <!-- arka aksin 17 cm onu (gecici montaj) -->
+  <xacro:property name="lidar_z" value="0.270"/>   <!-- zeminden, donen kafanin ortasi -->
+  <xacro:property name="lidar_yaw" value="${pi}"/>   <!-- RPLIDAR 0 derecesi robotun arkasina bakiyor -->
 
   <!-- ============ Turetilen degerler ============ -->
   <xacro:property name="plate_cx" value="${plate_len/2 - axle_from_rear}"/>
@@ -115,7 +116,7 @@
   <joint name="lidar_joint" type="fixed">
     <parent link="base_link"/>
     <child link="lidar_link"/>
-    <origin xyz="${lidar_x} 0 ${lidar_z - wheel_radius}" rpy="0 0 0"/>
+    <origin xyz="${lidar_x} 0 ${lidar_z - wheel_radius}" rpy="0 0 ${lidar_yaw}"/>
   </joint>
 
 </robot>
