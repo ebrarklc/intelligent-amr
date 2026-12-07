@@ -18,11 +18,15 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "usb_device.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <math.h>
+#include "usbd_cdc_if.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -35,7 +39,9 @@
 /* --- PWM ve komut --- */
 #define PWM_MAX        8399
 #define DUTY_LIMIT     1.00f
-#define CMD_TIMEOUT_MS 1000     /* teshis: tek komut 2 sn */
+#define CMD_TIMEOUT_MS 1000     /* Bluetooth: bu surede komut gelmezse dur */
+#define USB_TIMEOUT_MS 500      /* ROS 2 (USB): bu surede $V gelmezse dur */
+#define ODOM_PERIOD_MS 20       /* USB odometri yayini: 50 Hz */
 
 /* --- Yon duzeltmeleri (olculdu) --- */
 #define MOTOR_L_SIGN   (-1)
@@ -43,26 +49,27 @@
 #define LEFT_SIGN      (+1)
 #define RIGHT_SIGN     (-1)
 
-/* --- Odometri --- */
+/* --- Geometri (kalibre edildi) --- */
 #define CPR            275.3f   /* tekerlek turu basina sayim */
-#define WHEEL_D        0.1276f  /* tekerlek capi [m], kalibre edildi (1 m itme testi) */
-#define TRACK          0.26f    /* tekerlekler arasi [m] */
+#define WHEEL_D        0.1276f  /* tekerlek capi [m]: 1 m itme testi */
+#define TRACK          0.325f   /* ETKIN aks [m]: 180 derece donus testi */
 #define M_PER_COUNT    (3.14159265f * WHEEL_D / CPR)
 #define VEL_N          5        /* hiz penceresi: 5 x 10 ms */
 
-/* --- Hiz kontrolu: PI + feedforward (yer icin ayarli) --- */
+/* --- Hiz kontrolu: PI + feedforward + senkron --- */
 #define CTRL_DT        0.01f    /* 100 Hz */
-#define ACC_MAX        1.0f     /* m/s^2, referans ivme siniri */
+#define ACC_MAX        1.0f     /* m/s^2 */
 #define KFF            0.103f   /* PWM / (m/s) */
-#define V_STATIC       0.05f    /* bu hiza kadar kademeli gecis [m/s] */
+#define V_STATIC       0.05f    /* m/s */
 #define U0_STATIC      0.70f    /* dururken: yerden kalkis */
 #define U0_KIN         0.30f    /* yerde hareket halinde */
 #define KP             1.00f
 #define KI             3.00f
 #define I_LIMIT        0.20f
+#define KSYNC          0.50f    /* iki tekerlegi esitleyen senkron kazanci */
 
 /* --- Hizli mod (dogrudan PWM) --- */
-#define FAST_RAMP      0.03f    /* 10 ms'de en fazla PWM degisimi */
+#define FAST_RAMP      0.03f
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -79,16 +86,29 @@ TIM_HandleTypeDef htim6;
 UART_HandleTypeDef huart3;
 
 /* USER CODE BEGIN PV */
-/* --- Komut --- */
+/* --- Bluetooth (telefon) komut --- */
 static uint8_t           rx_byte;
 static volatile char     last_cmd    = 'S';
 static volatile uint32_t last_cmd_ms = 0;
 static volatile float    speed       = 0.30f;   /* m/s */
 static volatile float    target_l = 0.0f, target_r = 0.0f;
+static volatile uint8_t  fast_mode = 0;         /* 0: PID, 1: hizli mod */
+
+/* --- USB (ROS 2) komut --- */
+extern USBD_HandleTypeDef hUsbDeviceFS;
+static volatile int32_t  usb_v_mm   = 0;        /* mm/s */
+static volatile int32_t  usb_w_mrad = 0;        /* mrad/s */
+static volatile uint32_t usb_cmd_ms = 0;
+static volatile uint8_t  usb_seen   = 0;
+static char              usb_line[64];
+static volatile uint8_t  usb_len = 0;
+static char              usb_ready[64];
+static volatile uint8_t  usb_ready_flag = 0;
+static volatile uint32_t usb_bad = 0;           /* reddedilen bozuk satir sayisi */
+static char              usb_tx[96];
 
 /* --- Encoder ve hiz --- */
 static volatile int32_t enc_l_total = 0, enc_r_total = 0;
-static volatile int32_t enc_l_d10   = 0, enc_r_d10   = 0;
 static uint32_t         tim2_last = 0;
 static uint16_t         tim3_last = 0;
 static int32_t          dl_buf[VEL_N] = {0}, dr_buf[VEL_N] = {0};
@@ -96,17 +116,15 @@ static int              vel_i = 0;
 static volatile float   vel_l = 0.0f, vel_r = 0.0f;   /* m/s */
 
 /* --- Kontrol --- */
-static float          ref_l = 0.0f, ref_r = 0.0f;       /* rampali referans m/s */
-static float          integ_l = 0.0f, integ_r = 0.0f;   /* integral */
-static volatile float u_l = 0.0f, u_r = 0.0f;           /* uygulanan PWM */
-
-/* --- Telemetri --- */
-static char tx_buf[96];
-
-static volatile uint8_t fast_mode = 0;   /* 0: PID, 1: hizli mod */
+static float          ref_l = 0.0f, ref_r = 0.0f;
+static float          integ_l = 0.0f, integ_r = 0.0f;
+static volatile float u_l = 0.0f, u_r = 0.0f;
 
 /* --- Odometri --- */
 static volatile float odom_x = 0.0f, odom_y = 0.0f, odom_th = 0.0f;   /* m, m, rad */
+
+/* --- Bluetooth telemetri --- */
+static char tx_buf[96];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -169,7 +187,7 @@ static int is_move_cmd(char c)
   }
 }
 
-/* Harfi tekerlek hedef hizlarina (m/s) cevir */
+/* Bluetooth harfini tekerlek hedef hizlarina (m/s) cevir */
 static void apply_command(char c)
 {
   float s = speed;
@@ -186,8 +204,15 @@ static void apply_command(char c)
   }
 }
 
-/* ================= Encoder ve hiz ================= */
-/* 100 Hz: encoder oku, isaret duzelt, 50 ms pencereyle hiz hesapla */
+/* ROS 2 hiz komutu (v: m/s, w: rad/s) -> tekerlek hedefleri (diferansiyel surus) */
+static void apply_twist(float v, float w)
+{
+  target_l = v - w * (TRACK * 0.5f);
+  target_r = v + w * (TRACK * 0.5f);
+}
+
+/* ================= Encoder, hiz ve odometri ================= */
+/* 100 Hz */
 static void encoder_update(void)
 {
   uint32_t c2 = __HAL_TIM_GET_COUNTER(&htim2);
@@ -198,19 +223,19 @@ static void encoder_update(void)
   int32_t  dr = (int32_t)(int16_t)(c3 - tim3_last) * RIGHT_SIGN;
   tim3_last = c3;
 
-  enc_l_total += dl;  enc_l_d10 = dl;
-  enc_r_total += dr;  enc_r_d10 = dr;
+  enc_l_total += dl;
+  enc_r_total += dr;
 
+  /* hiz: 50 ms kayan pencere */
   dl_buf[vel_i] = dl;
   dr_buf[vel_i] = dr;
   vel_i = (vel_i + 1) % VEL_N;
-
   int32_t sl = 0, sr = 0;
   for (int i = 0; i < VEL_N; i++) { sl += dl_buf[i]; sr += dr_buf[i]; }
   vel_l = (float)sl * M_PER_COUNT / (VEL_N * 0.01f);
   vel_r = (float)sr * M_PER_COUNT / (VEL_N * 0.01f);
 
-  /* Odometri: diferansiyel surus (orta nokta yontemi) */
+  /* odometri: diferansiyel surus, orta nokta yontemi */
   float ds_l = (float)dl * M_PER_COUNT;
   float ds_r = (float)dr * M_PER_COUNT;
   float ds   = 0.5f * (ds_r + ds_l);
@@ -227,14 +252,14 @@ static void encoder_update(void)
 /* Tek tekerlek: PI + feedforward. ref ve vel m/s, cikis PWM (-1..1) */
 static float wheel_pi(float ref, float vel, float *integ)
 {
-	  if (ref == 0.0f) {          /* hedef sifir: motoru birak, integrali sifirla */
-	    *integ = 0.0f;
-	    return 0.0f;
-	  }
+  if (ref == 0.0f) {          /* hedef sifir: motoru birak, integrali sifirla */
+    *integ = 0.0f;
+    return 0.0f;
+  }
   float e  = ref - vel;
   float av = (vel >= 0.0f) ? vel : -vel;
 
-  /* kalkis anindaki integral sismesini onle: tekerlek donmeye baslayinca biriktir */
+  /* kalkista integral sismesini onle: tekerlek donmeye baslayinca biriktir */
   if (av >= V_STATIC) {
     *integ += KI * e * CTRL_DT;
     if (*integ >  I_LIMIT) *integ =  I_LIMIT;
@@ -252,7 +277,6 @@ static float wheel_pi(float ref, float vel, float *integ)
   return ff + KP * e + *integ;
 }
 
-/* 100 Hz: referansi yumusat, PI hesapla, motorlari sur */
 /* Hizli mod: hedef hizi (0..1.2 m/s) dogrudan PWM'e cevir (0.5..1.0) */
 static float fast_duty(float t)
 {
@@ -267,21 +291,97 @@ static float fast_duty(float t)
 static void control_update(void)
 {
   if (fast_mode) {
-    /* Hizli mod: acik cevrim, rampali PWM */
     u_l = slew(u_l, fast_duty(target_l), FAST_RAMP);
     u_r = slew(u_r, fast_duty(target_r), FAST_RAMP);
-    /* PID'ye donuldugunde sicrama olmasin */
-    ref_l = vel_l;  ref_r = vel_r;
+    ref_l = vel_l;  ref_r = vel_r;           /* PID'ye donuste sicrama olmasin */
     integ_l = 0.0f; integ_r = 0.0f;
   } else {
-    /* PID modu */
     ref_l = slew(ref_l, target_l, ACC_MAX * CTRL_DT);
     ref_r = slew(ref_r, target_r, ACC_MAX * CTRL_DT);
     u_l = wheel_pi(ref_l, vel_l, &integ_l);
     u_r = wheel_pi(ref_r, vel_r, &integ_r);
+
+    /* senkron: bir teker hedefinden digerine gore fazla saparsa dengele */
+    if (ref_l != 0.0f && ref_r != 0.0f) {
+      float e_sync = (vel_l - ref_l) - (vel_r - ref_r);
+      u_l -= KSYNC * e_sync;
+      u_r += KSYNC * e_sync;
+    }
   }
   motor_set(0, u_l);
   motor_set(1, u_r);
+}
+
+/* ================= USB protokolu (ROS 2) ================= */
+/* '$' ile '*' arasindaki karakterlerin XOR'u */
+static uint8_t nmea_xor(const char *s, int n)
+{
+  uint8_t x = 0;
+  for (int i = 0; i < n; i++) x ^= (uint8_t)s[i];
+  return x;
+}
+
+/* USB kesmesinden cagrilir (usbd_cdc_if.c -> CDC_Receive_FS): satirlari topla */
+void amr_usb_rx(uint8_t *buf, uint32_t len)
+{
+  for (uint32_t i = 0; i < len; i++) {
+    char c = (char)buf[i];
+    if (c == '$') usb_len = 0;
+    if (c == '\n' || c == '\r') {
+      if (usb_len > 0 && !usb_ready_flag) {
+        memcpy(usb_ready, usb_line, usb_len);
+        usb_ready[usb_len] = '\0';
+        usb_ready_flag = 1;
+      }
+      usb_len = 0;
+    } else if (usb_len < sizeof(usb_line) - 1) {
+      usb_line[usb_len++] = c;
+    }
+  }
+}
+
+/* Ana donguden cagrilir: satiri dogrula ve uygula */
+static void usb_parse_line(const char *ln)
+{
+  if (ln[0] != '$') { usb_bad++; return; }
+  const char *star = strchr(ln, '*');
+  if (star == NULL) { usb_bad++; return; }
+  int n = (int)(star - ln) - 1;
+  uint8_t cs = (uint8_t)strtol(star + 1, NULL, 16);
+  if (nmea_xor(ln + 1, n) != cs) { usb_bad++; return; }   /* bozuk satir: reddet */
+
+  if (ln[1] == 'V' && ln[2] == ',') {
+    char *p;
+    long v = strtol(ln + 3, &p, 10);
+    if (*p != ',') { usb_bad++; return; }
+    long w = strtol(p + 1, NULL, 10);
+    if (v >  1500) v =  1500;
+    if (v < -1500) v = -1500;
+    if (w >  6000) w =  6000;
+    if (w < -6000) w = -6000;
+    usb_v_mm   = (int32_t)v;
+    usb_w_mrad = (int32_t)w;
+    usb_cmd_ms = HAL_GetTick();
+    usb_seen   = 1;
+    fast_mode  = 0;                     /* ROS 2 her zaman PID modunda */
+  } else if (ln[1] == 'Z') {
+    odom_x = 0.0f; odom_y = 0.0f; odom_th = 0.0f;
+  }
+}
+
+/* 50 Hz: odometriyi USB'den gonder */
+static void usb_send_odom(void)
+{
+  if (hUsbDeviceFS.dev_state != USBD_STATE_CONFIGURED) return;
+  char body[80];
+  int n = snprintf(body, sizeof(body), "O,%lu,%ld,%ld,%ld,%ld,%ld",
+                   (unsigned long)HAL_GetTick(),
+                   (long)(odom_x * 1000.0f), (long)(odom_y * 1000.0f),
+                   (long)(odom_th * 1000.0f),
+                   (long)(vel_l * 1000.0f), (long)(vel_r * 1000.0f));
+  if (n <= 0) return;
+  int m = snprintf(usb_tx, sizeof(usb_tx), "$%s*%02X\r\n", body, nmea_xor(body, n));
+  CDC_Transmit_FS((uint8_t *)usb_tx, (uint16_t)m);
 }
 
 /* ================= HAL geri cagirmalari ================= */
@@ -301,7 +401,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     } else if (c == 'x') {
       fast_mode = 0;                              /* PID modu */
     } else if (c == 'Z') {
-      odom_x = 0.0f; odom_y = 0.0f; odom_th = 0.0f;   /* odometriyi sifirla */
+      odom_x = 0.0f; odom_y = 0.0f; odom_th = 0.0f;
     } else if (is_move_cmd(c)) {
       last_cmd    = c;
       last_cmd_ms = HAL_GetTick();
@@ -309,6 +409,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     HAL_UART_Receive_IT(&huart3, &rx_byte, 1);
   }
 }
+
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
   if (huart->Instance == USART3) {
@@ -362,6 +463,8 @@ int main(void)
   MX_TIM2_Init();
   MX_TIM3_Init();
   MX_TIM6_Init();
+  MX_USB_DEVICE_Init();
+
   /* USER CODE BEGIN 2 */
   /* PWM: dort kanal, motorlar durur halde baslar */
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
@@ -383,7 +486,8 @@ int main(void)
   /* 100 Hz kontrol dongusu */
   HAL_TIM_Base_Start_IT(&htim6);
 
-  uint32_t t_tx = HAL_GetTick();
+  uint32_t t_tx   = HAL_GetTick();
+  uint32_t t_odom = HAL_GetTick();
   HAL_UART_Transmit(&huart3, (uint8_t *)"BOOT\r\n", 6, 50);
   /* USER CODE END 2 */
 
@@ -393,30 +497,50 @@ int main(void)
   {
     /* USER CODE END WHILE */
 
-    /* USER CODE BEGIN 3 */
-	    /* Bluetooth alimi her zaman acik kalsin (durmussa yeniden baslat) */
+	    /* USER CODE BEGIN 3 */
+	    /* Bluetooth alimi her zaman acik kalsin */
 	    if (huart3.RxState == HAL_UART_STATE_READY) {
 	      HAL_UART_Receive_IT(&huart3, &rx_byte, 1);
 	    }
 
-	    if (HAL_GetTick() - last_cmd_ms > CMD_TIMEOUT_MS) {
-	      apply_command('S');
-	    } else {
-	      apply_command(last_cmd);
+	    /* USB'den gelen satiri isle */
+	    if (usb_ready_flag) {
+	      char ln[64];
+	      strncpy(ln, usb_ready, sizeof(ln) - 1);
+	      ln[sizeof(ln) - 1] = '\0';
+	      usb_ready_flag = 0;
+	      usb_parse_line(ln);
 	    }
 
-	    /* 5 Hz telemetri: kesmeyle, beklemeden gonder */
-	    if (HAL_GetTick() - t_tx >= 200 && huart3.gState == HAL_UART_STATE_READY) {
-	      t_tx = HAL_GetTick();
+	    /* Komut kaynagi: once ROS 2 (USB), yoksa telefon (Bluetooth) */
+	    uint32_t now = HAL_GetTick();
+	    if (usb_seen && (now - usb_cmd_ms) < USB_TIMEOUT_MS) {
+	      apply_twist((float)usb_v_mm * 0.001f, (float)usb_w_mrad * 0.001f);
+	    } else if (now - last_cmd_ms <= CMD_TIMEOUT_MS) {
+	      apply_command(last_cmd);
+	    } else {
+	      apply_command('S');
+	    }
+
+	    /* 50 Hz: USB odometri */
+	    if (now - t_odom >= ODOM_PERIOD_MS) {
+	      t_odom = now;
+	      usb_send_odom();
+	    }
+
+	    /* 5 Hz: Bluetooth telemetri */
+	    if (now - t_tx >= 200 && huart3.gState == HAL_UART_STATE_READY) {
+	      t_tx = now;
 	      int n = snprintf(tx_buf, sizeof(tx_buf),
-	                       "X=%d Y=%d A=%d | VL=%d VR=%d\r\n",
+	                       "X=%d Y=%d A=%d | VL=%d VR=%d | U=%lu\r\n",
 	                       (int)(odom_x * 1000), (int)(odom_y * 1000),
 	                       (int)(odom_th * 57.2958f),
-	                       (int)(vel_l * 1000), (int)(vel_r * 1000));
+	                       (int)(vel_l * 1000), (int)(vel_r * 1000),
+	                       (unsigned long)usb_bad);
 	      HAL_UART_Transmit_IT(&huart3, (uint8_t *)tx_buf, (uint16_t)n);
 	    }
 	  }
-  /* USER CODE END 3 */
+	  /* USER CODE END 3 */
 }
 
 /**
@@ -443,7 +567,7 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLM = 4;
   RCC_OscInitStruct.PLL.PLLN = 168;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
-  RCC_OscInitStruct.PLL.PLLQ = 4;
+  RCC_OscInitStruct.PLL.PLLQ = 7;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
