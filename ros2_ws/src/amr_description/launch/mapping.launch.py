@@ -27,6 +27,7 @@ def generate_launch_description():
         launch_arguments={
             'port': LaunchConfiguration('port'),
             'lidar_port': LaunchConfiguration('lidar_port'),
+            'rviz': LaunchConfiguration('rviz'),
             'rviz_config': os.path.join(pkg, 'rviz', 'amr.rviz'),   # Fixed Frame: map
         }.items())
 
@@ -41,6 +42,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('port', default_value='/dev/amr_stm32'),
         DeclareLaunchArgument('lidar_port', default_value='/dev/rplidar'),
+        DeclareLaunchArgument('rviz', default_value='true',
+                              description='Jetson (SSH) uzerinde false'),
         DeclareLaunchArgument('slam_params_file',
                               default_value=os.path.join(pkg, 'config', 'slam.yaml')),
         bringup,
