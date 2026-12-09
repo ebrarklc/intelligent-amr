@@ -1,6 +1,6 @@
 # Intelligent AMR — Yapay Zekâ Destekli Otonom Mobil Robot
 
-> **EN:** A differential-drive autonomous mobile robot built step by step, from STM32 motor control to ROS 2 navigation, LiDAR SLAM, stereo vision and LLM-based voice commands, running on an NVIDIA Jetson Orin Nano.
+> **EN:** A differential-drive autonomous mobile robot built step by step, from STM32 motor control to ROS 2 navigation, LiDAR SLAM, stereo vision and LLM-based voice commands, running on an NVIDIA Jetson Orin NX.
 
 <p align="center">
   <img src="docs/images/robot-modul3-ust.jpg" alt="Robot, Modül 3 sonunda" width="360">
@@ -17,7 +17,7 @@ Bu proje, ortamın haritasını çıkarabilen, engellerden kaçınabilen ve iler
 | 2 | Encoder okuma + PI hız kontrolü | ✅ Tamamlandı | [02](docs/modules/02-encoder-pid.md) |
 | 3 | STM32 ↔ ROS 2 köprüsü, odometri, URDF | ✅ Tamamlandı | [03](docs/modules/03-ros2-kopru-odometri.md) |
 | 4 | LiDAR + SLAM Toolbox ile haritalama | ✅ Tamamlandı | [04](docs/modules/04-lidar-slam.md) |
-| 5 | Jetson Orin Nano: robot üstü bilgisayar, kablosuz çalışma | ⏳ Sırada | — |
+| 5 | Jetson Orin NX: robot üstü bilgisayar, kablosuz çalışma | 🔧 Devam ediyor | [05](docs/modules/05-jetson.md) |
 | 6 | Nav2 ile otonom navigasyon ve engelden kaçınma | — | — |
 | 7 | IMU (D435i) + EKF sensör füzyonu | — | — |
 | 8 | Gazebo dijital ikizi | — | — |
@@ -32,7 +32,7 @@ Mekanik (3 katlı şasi, E-stop, ana şalter, sigorta, sensör montajları) Mod�
 
 | Bileşen | Model |
 |---|---|
-| Ana bilgisayar | NVIDIA Jetson Orin Nano |
+| Ana bilgisayar | NVIDIA Jetson Orin NX 16 GB (JetPack 6.2.1, ROS 2 Humble) |
 | Motor kontrolcü | STM32F407G-DISC1 |
 | Motorlar | 2× JGB37-520, 12 V, 1590 RPM, encoder'lı |
 | Motor sürücüler | 2× BTS7960 (HW-039) |
@@ -77,6 +77,7 @@ intelligent-amr/
 │   └── src/
 │       ├── amr_bridge/       # STM32 ↔ ROS 2 seri köprüsü (/cmd_vel, /odom, TF)
 │       └── amr_description/  # URDF, bringup ve mapping launch, SLAM ayarları
+├── scripts/            # amr_env.sh, udev kuralı, Fast DDS ayarı
 └── hardware/           # CAD, bağlantı şemaları
 ```
 
@@ -100,7 +101,7 @@ intelligent-amr/
    ```
 7. İkinci terminalde `ros2 run teleop_twist_keyboard teleop_twist_keyboard` ile sür. USB'den komut gelmediğinde robot telefon kumandasını dinlemeye devam eder.
 
-Ayrıntılar: [Modül 1](docs/modules/01-telefon-kontrollu-surus.md) · [Modül 2](docs/modules/02-encoder-pid.md) · [Modül 3](docs/modules/03-ros2-kopru-odometri.md) · [Modül 4](docs/modules/04-lidar-slam.md)
+Ayrıntılar: [Modül 1](docs/modules/01-telefon-kontrollu-surus.md) · [Modül 2](docs/modules/02-encoder-pid.md) · [Modül 3](docs/modules/03-ros2-kopru-odometri.md) · [Modül 4](docs/modules/04-lidar-slam.md) · [Modül 5](docs/modules/05-jetson.md)
 
 ## Güvenlik
 
