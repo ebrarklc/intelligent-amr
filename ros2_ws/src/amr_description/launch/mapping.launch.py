@@ -39,8 +39,8 @@ def generate_launch_description():
         }.items())
 
     return LaunchDescription([
-        DeclareLaunchArgument('port', default_value='/dev/ttyACM0'),
-        DeclareLaunchArgument('lidar_port', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('port', default_value='/dev/amr_stm32'),
+        DeclareLaunchArgument('lidar_port', default_value='/dev/rplidar'),
         DeclareLaunchArgument('slam_params_file',
                               default_value=os.path.join(pkg, 'config', 'slam.yaml')),
         bringup,

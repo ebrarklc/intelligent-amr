@@ -33,9 +33,9 @@ def generate_launch_description():
     robot_description = ParameterValue(Command(['xacro ', xacro_file]), value_type=str)
 
     return LaunchDescription([
-        DeclareLaunchArgument('port', default_value='/dev/ttyACM0',
+        DeclareLaunchArgument('port', default_value='/dev/amr_stm32',
                               description='STM32 USB seri portu'),
-        DeclareLaunchArgument('lidar_port', default_value='/dev/ttyUSB0',
+        DeclareLaunchArgument('lidar_port', default_value='/dev/rplidar',
                               description='RPLIDAR seri portu'),
         DeclareLaunchArgument('lidar', default_value='true',
                               description='RPLIDAR baslatilsin mi'),

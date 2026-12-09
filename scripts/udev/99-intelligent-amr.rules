@@ -1,0 +1,4 @@
+# intelligent-amr: USB cihazlarina sabit isimler (yalnizca bu seri numarali cihazlar)
+# Kurulum: sudo cp 99-intelligent-amr.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", ATTRS{serial}=="355B365D3431", SYMLINK+="amr_stm32", MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="5b32278da8db6d45b4526fb2e1309533", SYMLINK+="rplidar", MODE="0660", GROUP="dialout"
