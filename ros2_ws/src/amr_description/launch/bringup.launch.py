@@ -41,6 +41,8 @@ def generate_launch_description():
                               description='RPLIDAR baslatilsin mi'),
         DeclareLaunchArgument('rviz', default_value='true',
                               description='RViz acilsin mi'),
+        DeclareLaunchArgument('min_turn_w', default_value='1.0',
+                              description='Yerinde donus alt siniri (rad/s); 0 = kapali'),
         DeclareLaunchArgument('rviz_config',
                               default_value=os.path.join(pkg, 'rviz', 'robot.rviz'),
                               description='RViz ayar dosyasi'),
@@ -52,7 +54,11 @@ def generate_launch_description():
 
         # STM32 koprusu: /cmd_vel -> $V, $O -> /odom + TF odom -> base_footprint
         Node(package='amr_bridge', executable='serial_bridge',
-             parameters=[{'port': port}],
+             parameters=[{
+                 'port': port,
+                 'min_turn_w': ParameterValue(LaunchConfiguration('min_turn_w'),
+                                              value_type=float),
+             }],
              output='screen'),
 
         # RPLIDAR A3 -> /scan (lidar_link cercevesinde)

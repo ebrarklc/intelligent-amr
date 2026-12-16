@@ -53,6 +53,12 @@ class SerialBridge(Node):
         self.max_v = self.declare_parameter('max_v', 0.8).value             # m/s
         self.max_w = self.declare_parameter('max_w', 3.0).value             # rad/s
         self.reset_on_start = self.declare_parameter('reset_on_start', True).value
+        # Yerinde donus alt siniri: robot (agir govde + sarhos teker) ~0.9 rad/s'nin
+        # altinda yerinde donemiyor, motorlar sadece vinliyor. Ileri hiz yokken gelen
+        # kucuk donus komutlari bu degere yukseltilir. 0.0 = kapali.
+        self.min_turn_w = self.declare_parameter('min_turn_w', 0.0).value      # rad/s
+        self.turn_in_place_v = self.declare_parameter('turn_in_place_v', 0.03).value  # m/s
+        self.turn_deadband = self.declare_parameter('turn_deadband', 0.05).value      # rad/s
 
         # ---------- ROS arayuzleri ----------
         self.odom_pub = self.create_publisher(Odometry, 'odom', 10)
@@ -113,7 +119,11 @@ class SerialBridge(Node):
     # ================= ROS 2 -> robot =================
     def on_cmd_vel(self, msg: Twist):
         self.cmd_v = max(-self.max_v, min(self.max_v, msg.linear.x))
-        self.cmd_w = max(-self.max_w, min(self.max_w, msg.angular.z))
+        w = max(-self.max_w, min(self.max_w, msg.angular.z))
+        if (self.min_turn_w > 0.0 and abs(self.cmd_v) < self.turn_in_place_v
+                and self.turn_deadband < abs(w) < self.min_turn_w):
+            w = math.copysign(self.min_turn_w, w)
+        self.cmd_w = w
         self.cmd_time = self.get_clock().now()
         self.stop_sent = False
 
