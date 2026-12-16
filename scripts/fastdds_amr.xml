@@ -10,6 +10,7 @@
       <type>UDPv4</type>
       <interfaceWhiteList>
         <address>127.0.0.1</address>
+        <address>192.168.68.100</address>
         <address>192.168.68.101</address>
         <address>192.168.68.104</address>
       </interfaceWhiteList>
