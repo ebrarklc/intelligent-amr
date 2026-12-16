@@ -1,13 +1,14 @@
 # Modül 5 — Jetson: robotun üstündeki bilgisayar
 
-**Durum:** 🔧 Devam ediyor. Yazılım tamam; güç ve montaj bekleniyor (son güncelleme: 9 Aralık 2026)
+**Durum:** ✅ Tamamlandı (16 Aralık 2026). Robot, Jetson'la birlikte pilden çalışarak laboratuvarı kablosuz haritaladı.
 **Kod:** [`scripts/`](../../scripts) · [`ros2_ws/src/amr_description/launch`](../../ros2_ws/src/amr_description/launch)
 
 Modül 4'te robot, iki USB kablosuyla laptopa bağlıydı; haritalama sırasında laptopu robotun peşinden taşımak gerekiyordu. Bu modülde ROS 2 tarafı robotun üstüne konacak bir **NVIDIA Jetson**'a taşınıyor. Laptop yalnızca **izleme ve kumanda** ekranı olarak kalıyor ve Wi-Fi üzerinden bağlanıyor.
 
 <p align="center">
-  <img src="../images/modul5-jetson-masa.jpg" alt="Jetson, robot ve LiDAR masada" width="560"><br>
-  <em>Şimdilik Jetson masada, kendi adaptörüyle. Robotun ve LiDAR'ın USB'leri Jetson'a takılı.</em>
+  <img src="../images/modul5-robot-3kat.jpg" alt="Üç katlı robot: altta güç ve motor sürücüler, ortada Jetson, üstte LiDAR" width="360">
+  <img src="../images/modul5-lab-v3.png" alt="Kablosuz çıkarılan laboratuvar haritası" width="420"><br>
+  <em>Solda: modülün sonunda robot. Alt katta güç, motor sürücüler ve E-stop, orta katta Jetson, üst katta LiDAR. Sağda: robotun hiçbir kablo olmadan çıkardığı ilk harita (<code>maps/lab_v3</code>).</em>
 </p>
 
 ## Neden Jetson?
@@ -130,12 +131,13 @@ Jetson:  192.168.68.104  172.17.0.1   ← aynı!
 ```xml
 <interfaceWhiteList>
   <address>127.0.0.1</address>
-  <address>192.168.68.101</address>   <!-- laptop -->
+  <address>192.168.68.100</address>   <!-- laptop (16 Aralık'tan beri) -->
+  <address>192.168.68.101</address>   <!-- laptop (eski adres) -->
   <address>192.168.68.104</address>   <!-- Jetson -->
 </interfaceWhiteList>
 ```
 
-> ⚠️ Modem bir gün laptopa ya da Jetson'a farklı bir IP verirse bağlantı yine kopar. O zaman `hostname -I` ile yeni adrese bakıp bu listeyi güncellemek gerekiyor. Kalıcı çözüm: modemde iki cihaza sabit IP (DHCP rezervasyonu).
+> ⚠️ Modem bir gün laptopa ya da Jetson'a farklı bir IP verirse bağlantı yine kopar. Bu, 16 Aralık'ta gerçekten yaşandı: laptop `.101` yerine `.100` aldı. `/scan` ve `/tf` laptopa geliyordu ama `tf2_echo` ve RViz "frame odom does not exist" diyordu. `hostname -I` ile yeni adrese bakıp listeye eklemek sorunu çözdü. Kalıcı çözüm: modemde iki cihaza sabit IP (DHCP rezervasyonu).
 
 ### 5. Saat kontrolü
 
@@ -152,6 +154,62 @@ ROS 2 mesajları zaman damgasıyla gidiyor. İki makinenin saati farklıysa RViz
 </p>
 
 **Neden SLAM Jetson'da, laptopta değil?** SLAM'in taramaları gecikmesiz alması gerekiyor. Wi-Fi bir anlığına takılırsa laptoptaki SLAM taramaları kaçırır ve harita bozulur. Jetson'da çalışırsa Wi-Fi yalnızca görüntüyü taşır; bağlantı kopsa bile harita çıkmaya devam eder.
+
+### 7. Jetson'ı robotun pilinden beslemek
+
+**Ne:** Jetson, kendi adaptörü yerine robotun 4S LiPo'sundan besleniyor. Arada voltaj dönüştürücü **yok**; yalnızca sigorta ve anahtar var.
+
+**Neden dönüştürücüsüz?** Taşıyıcı kartın DC girişi **9–20 V** kabul ediyor. 4S LiPo'nun voltajı ise **13,2 V (boş) ile 16,8 V (tam dolu)** arasında, yani hiçbir zaman bu aralığın dışına çıkmıyor. 19 V adaptörün değeri bir "gereklilik" değil, aralığın içinde bir değer. Ucuz bir yükseltici modül de denendi (13,2–16,8 V girişte 18,9 V sabit çıkış verdi), ama araya fazladan bir arıza noktası koymak yerine doğrudan besleme seçildi.
+
+```mermaid
+flowchart LR
+    BAT["4S LiPo<br/>13,2–16,8 V"] --> T["T-konnektör<br/>(şimdilik ana şalter)"]
+    T --> F20["20 A sigorta"]
+    F20 --> WA["Wago PİL+"]
+    WA --> XL["XL4016 → 12 V<br/>motor sürücüler, LM2596 → STM32"]
+    WA --> F5["5 A sigorta"]
+    F5 --> KCD["KCD1 anahtar<br/>(yalnızca Jetson)"]
+    KCD --> DC["DC fiş<br/>iç +, dış −"]
+    DC --> J["Jetson"]
+    ES["E-stop"] -. "BTS7960 EN hattını keser<br/>(motor gücünü değil)" .-> XL
+```
+
+| Parça | Görevi |
+|---|---|
+| 20 A sigorta (sarı) | Bütün sistemin ana koruması |
+| 5 A sigorta (kahverengi) | Yalnızca Jetson hattı. Jetson en fazla ~3 A çeker; kablo kısa devre olursa bu sigorta atar, motor tarafı etkilenmez. |
+| KCD1 anahtar | Jetson'ı motorlardan bağımsız açıp kapatmak için. AC etiketli olduğu için ana şalter olarak **kullanılmadı**; 3 A'lik Jetson hattında rahat çalışıyor. |
+| E-stop | Motor sürücülerin EN hattını keser. Jetson'ın beslemesi E-stop'tan **önce** alınır: acil stopta motorlar durur, Jetson kapanmaz. |
+
+**Jetson'ı takmadan önce yapılan testler** (fiş Jetson'a takılı değilken):
+
+| # | Test | Sonuç |
+|---|---|---|
+| 1–3 | Süreklilik, artı–eksi arasında kısa devre yok, hatlar çapraz değil | ✅ |
+| 4 | Fişte voltaj, KCD1 açık / kapalı | +15,34 V / 0 V ✅ |
+| 5 | Kutup: fişin **içi +, dışı −** | ✅ |
+| 6–7 | Kabloları oynatırken voltaj sabit | ✅ |
+| 8 | Motorlar çalışırken ve ani başlat-durdur sırasında fişteki en düşük voltaj | 15,33 V (sınır 13 V) ✅ |
+| 9 | 2 dakika sürüşten sonra sigorta, anahtar ve lehimlerde ısınma | Yok ✅ |
+
+Testler sırasında kutusundan **yanık** çıkan bir 5 A sigorta yakalandı (süreklilik vermiyordu) ve değiştirildi.
+
+**Açma sırası:** Jetson'ın kendi adaptörü çıkarılmış → KCD1 = O → pil takılır (STM32 açılır, Jetson kapalı) → KCD1 = I → yaklaşık 1 dakika sonra `ssh`.
+**Kapatma sırası:** `sudo shutdown now` → fan durana kadar 15–20 sn → KCD1 = O → pil çıkarılır. Önce yazılım kapanır, sonra elektrik kesilir; aksi halde Jetson'ın diski bozulabilir.
+
+> ⚠️ Jetson'ın kendi adaptörü ile pil hattı **asla aynı anda** takılmaz.
+
+### 8. Üç katlı gövde ve yeni LiDAR konumu
+
+Alüminyum profillerle üç kat kuruldu (katlar arası 10,5 cm ve 10 cm). Alt katta güç, motor sürücüler ve E-stop; orta katta Jetson, plastik kutusunda ve distanslarla; üst katta LiDAR. LiDAR'ın tarama düzlemi artık E-stop'un, kabloların ve Jetson'ın üstünde.
+
+| URDF değeri | Eski (geçici montaj) | Yeni (üst kat) |
+|---|---|---|
+| `lidar_x` (arka aksın önü) | 0,170 m | **0,105 m** |
+| `lidar_z` (zeminden) | 0,270 m | **0,400 m** |
+| `lidar_yaw` | π | π (kablo çıkışı robotun arkasına bakıyor) |
+
+Yön testi: robotun önünde durunca RViz'de kırmızı okun ucunda görünmek. Yerde denge testinde (ileri-geri ani duruş, E-stop) devrilme ya da kalkma olmadı. Olduğu yerde dönüşte sarhoş teker biraz zorlanıyor; Nav2'de dönüş hızı ve ivmesi bununla birlikte ayarlanacak.
 
 ## Kullanım
 
@@ -170,9 +228,15 @@ rviz2 -d ~/intelligent-amr/ros2_ws/src/amr_description/rviz/amr.rviz     # mappi
 ros2 run teleop_twist_keyboard teleop_twist_keyboard                      # ayrı terminalde
 ```
 
-**Haritayı kaydetmek** (Jetson'da, SLAM açıkken):
+**Haritayı kaydetmek** (SLAM açıkken, laptopta; `/map` Wi-Fi üzerinden geliyor, böylece harita doğrudan git'e eklenebiliyor):
 ```bash
-ros2 run nav2_map_server map_saver_cli -f ~/intelligent-amr/maps/<isim>
+cd ~/intelligent-amr && source scripts/amr_env.sh
+ros2 run nav2_map_server map_saver_cli -f maps/<isim>
+```
+
+**Saat kontrolü** (iki makine arasındaki fark 1 sn'den az olmalı):
+```bash
+ssh ika@192.168.68.104 'date -u +%T.%N'; date -u +%T.%N
 ```
 
 ## Sorun giderme
@@ -184,21 +248,16 @@ ros2 run nav2_map_server map_saver_cli -f ~/intelligent-amr/maps/<isim>
 | `ros2 topic list` eski konuları gösteriyor | — | `ros2 daemon stop` |
 | Köprü "Port acilamadi" | `ls -l /dev/amr_stm32` | Robotun LiPo'su takılı mı, CN5 bağlı mı; udev kuralı kurulu mu |
 | Yeni terminalde "Package not found" | — | `source ~/intelligent-amr/scripts/amr_env.sh` |
+| `/tf` geliyor ama "frame odom does not exist" | `hostname -I` | Laptopun IP'si değişmiş, `fastdds_amr.xml`'e ekle |
+| Jetson açılmıyor | Fişte voltaj, KCD1, 5 A sigorta | Sigortanın sürekliliğini ölç |
 
-## Sırada: güç ve montaj
+## Sonuç ve sıradaki adım
 
-Robotun gerçekten kablosuz olması için Jetson'ın **robotun pilinden** beslenmesi gerekiyor.
+Robot artık bağımsız: güç pilden, hesaplama Jetson'da; Wi-Fi yalnızca izleme ve kumanda için. Sonraki modül **Nav2**: kaydedilen haritada robota "şuraya git" demek ve engellerden kaçınmak.
 
-| | |
-|---|---|
-| Jetson'ın ihtiyacı | Taşıyıcı kartın DC girişi **9–20 V**; adaptör 19 V / 45 W |
-| Robotun pili | 4S LiPo, **13,2–16,8 V** (aralığın içinde) |
-| Öneri | Pil → ana şalter → sigorta → **19 V buck-boost (≥ 60 W)** → Jetson |
-| Neden doğrudan pil değil? | Motorların kalkış akımı pil voltajını anlık düşürür; sabit 19 V üreten bir dönüştürücü Jetson'ı bu dalgalanmalardan korur |
-| E-stop ile ilişki | Jetson'ın beslemesi **E-stop'tan önce** alınır: acil stopta yalnızca motorlar durur, Jetson kapanmaz |
-
-Güç modülü gelene kadar geçici çözüm: Jetson robotun üstünde, adaptörü uzatma kablosuyla besleniyor.
-
-**Modülün kapanış testi:** Robot, Jetson'la birlikte **pilden** çalışarak laboratuvarı **hiçbir kablo olmadan** haritalayacak. Ardından doküman tamamlanacak ve v0.5 yayınlanacak.
+Açık kalan işler:
+- DC değerli bir ana şalter (≥ 20 A) ya da şalter + otomotiv rölesi. Şimdilik T-konnektör ana şalter.
+- Modemde laptop ve Jetson için sabit IP.
+- LiDAR montajını kalıcı sabitlemek (kablo çıkışı arkaya bakacak şekilde).
 
 Kaynak: Jetson Orin Nano Developer Kit Carrier Board Specification (DC jak 9–20 V); [NVIDIA geliştirici forumu](https://forums.developer.nvidia.com/t/which-regulator-module-is-recommended-to-supply-to-my-jetson-orin-nano-super-dev-kit-8gb/373986).

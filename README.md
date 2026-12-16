@@ -17,7 +17,7 @@ Bu proje, ortamın haritasını çıkarabilen, engellerden kaçınabilen ve iler
 | 2 | Encoder okuma + PI hız kontrolü | ✅ Tamamlandı | [02](docs/modules/02-encoder-pid.md) |
 | 3 | STM32 ↔ ROS 2 köprüsü, odometri, URDF | ✅ Tamamlandı | [03](docs/modules/03-ros2-kopru-odometri.md) |
 | 4 | LiDAR + SLAM Toolbox ile haritalama | ✅ Tamamlandı | [04](docs/modules/04-lidar-slam.md) |
-| 5 | Jetson Orin NX: robot üstü bilgisayar, kablosuz çalışma | 🔧 Devam ediyor | [05](docs/modules/05-jetson.md) |
+| 5 | Jetson Orin NX: robot üstü bilgisayar, kablosuz çalışma | ✅ Tamamlandı | [05](docs/modules/05-jetson.md) |
 | 6 | Nav2 ile otonom navigasyon ve engelden kaçınma | — | — |
 | 7 | IMU (D435i) + EKF sensör füzyonu | — | — |
 | 8 | Gazebo dijital ikizi | — | — |
@@ -26,7 +26,7 @@ Bu proje, ortamın haritasını çıkarabilen, engellerden kaçınabilen ve iler
 | 11 | Anlamsal haritalama | — | — |
 | 12 | LLM destekli sesli komut sistemi | — | — |
 
-Mekanik (3 katlı şasi, E-stop, ana şalter, sigorta, sensör montajları) Modül 5 ile paralel yürüyor.
+Mekanik: 3 katlı şasi, E-stop, sigortalı güç dağıtımı ve Jetson'ın pilden beslenmesi Modül 5'te tamamlandı. DC değerli ana şalter sırada.
 
 ## Donanım
 
