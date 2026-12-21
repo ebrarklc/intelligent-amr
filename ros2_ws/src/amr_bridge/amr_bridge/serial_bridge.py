@@ -12,6 +12,7 @@ CS: '$' ile '*' arasindaki karakterlerin XOR'u (NMEA tarzi, 2 hane hex).
 import math
 
 import rclpy
+from rclpy.duration import Duration
 from rclpy.node import Node
 import serial
 
@@ -59,6 +60,15 @@ class SerialBridge(Node):
         self.min_turn_w = self.declare_parameter('min_turn_w', 0.0).value      # rad/s
         self.turn_in_place_v = self.declare_parameter('turn_in_place_v', 0.03).value  # m/s
         self.turn_deadband = self.declare_parameter('turn_deadband', 0.05).value      # rad/s
+        # Motor koruma (sikisma / stall): tekerlege hiz komutu gidiyor ama encoder
+        # stall_time saniye boyunca neredeyse hic donus gormuyorsa motor kilitli demektir.
+        # Kilitli motor cok akim ceker, isinir ve sargisi yanar (Aralik 2026'da iki motor
+        # boyle kaybedildi). Bu durumda komutlar kesilir ve stall_cooldown boyunca dur.
+        self.stall_guard = self.declare_parameter('stall_guard', True).value
+        self.stall_time = self.declare_parameter('stall_time', 1.5).value          # s
+        self.stall_cmd_min = self.declare_parameter('stall_cmd_min', 0.05).value   # m/s (teker)
+        self.stall_vel_max = self.declare_parameter('stall_vel_max', 0.02).value   # m/s (teker)
+        self.stall_cooldown = self.declare_parameter('stall_cooldown', 3.0).value  # s
 
         # ---------- ROS arayuzleri ----------
         self.odom_pub = self.create_publisher(Odometry, 'odom', 10)
@@ -78,6 +88,10 @@ class SerialBridge(Node):
         self.wheel_r_ang = 0.0
         self.n_ok = 0
         self.n_bad = 0
+        self.meas_vl = 0.0          # encoder'dan olculen teker hizlari (m/s)
+        self.meas_vr = 0.0
+        self.stall_since = None     # sikisma suphesinin basladigi an
+        self.stall_until = None     # bu ana kadar komut kesik (soguma)
 
         self.open_port()
         self.create_timer(0.01, self.read_serial)                 # 100 Hz okuma
@@ -127,10 +141,44 @@ class SerialBridge(Node):
         self.cmd_time = self.get_clock().now()
         self.stop_sent = False
 
+    def stall_check(self, now) -> bool:
+        """True: motor korumasi devrede, komut gonderme."""
+        if not self.stall_guard:
+            return False
+        if self.stall_until is not None:
+            if now < self.stall_until:
+                return True
+            self.stall_until = None
+            self.stall_since = None
+            self.get_logger().info('Motor korumasi: soguma bitti, komutlar tekrar acik')
+        half = 0.5 * self.track
+        cmd_l = self.cmd_v - self.cmd_w * half
+        cmd_r = self.cmd_v + self.cmd_w * half
+        stuck = ((abs(cmd_l) >= self.stall_cmd_min and abs(self.meas_vl) < self.stall_vel_max) or
+                 (abs(cmd_r) >= self.stall_cmd_min and abs(self.meas_vr) < self.stall_vel_max))
+        if not stuck:
+            self.stall_since = None
+            return False
+        if self.stall_since is None:
+            self.stall_since = now
+            return False
+        if (now - self.stall_since).nanoseconds * 1e-9 >= self.stall_time:
+            self.stall_until = now + Duration(seconds=self.stall_cooldown)
+            self.get_logger().error(
+                'MOTOR KORUMASI: komut var ama teker donmuyor (sol %.2f, sag %.2f m/s istendi; '
+                'olculen %.2f / %.2f). Motorlar %.0f s durduruldu. Robot sikismis olabilir!'
+                % (cmd_l, cmd_r, self.meas_vl, self.meas_vr, self.stall_cooldown))
+            return True
+        return False
+
     def send_cmd(self):
         if self.ser is None or self.cmd_time is None:
             return
-        age = (self.get_clock().now() - self.cmd_time).nanoseconds * 1e-9
+        now = self.get_clock().now()
+        age = (now - self.cmd_time).nanoseconds * 1e-9
+        if age <= self.cmd_timeout and self.stall_check(now):
+            self.write(make_line('V,0,0'))
+            return
         if age <= self.cmd_timeout:
             body = 'V,%d,%d' % (int(round(self.cmd_v * 1000.0)),
                                 int(round(self.cmd_w * 1000.0)))
@@ -191,6 +239,8 @@ class SerialBridge(Node):
         self.publish_odom(ms, x * 1e-3, y * 1e-3, th * 1e-3, vl * 1e-3, vr * 1e-3)
 
     def publish_odom(self, ms, x, y, th, vl, vr):
+        self.meas_vl = vl
+        self.meas_vr = vr
         now = self.get_clock().now().to_msg()
         q = yaw_to_quat(th)
         v = 0.5 * (vl + vr)
