@@ -18,7 +18,9 @@ import serial
 
 from geometry_msgs.msg import Twist, TransformStamped
 from nav_msgs.msg import Odometry
-from sensor_msgs.msg import JointState
+import glob
+
+from sensor_msgs.msg import BatteryState, JointState
 from tf2_ros import TransformBroadcaster
 
 
@@ -93,6 +95,21 @@ class SerialBridge(Node):
         self.stall_since = None     # sikisma suphesinin basladigi an
         self.stall_until = None     # bu ana kadar komut kesik (soguma)
 
+        # ---------- pil izleme (Jetson'in INA3221 olcum cipi, VDD_IN = pil) ----------
+        # Jetson pile dogrudan bagli; VDD_IN giris voltaji = 4S LiPo voltaji.
+        # Aralik 2026'da pil 12.4 V'a (hucre 3.1 V) kadar fark edilmeden bosaldi.
+        self.batt_warn = self.declare_parameter('battery_warn_v', 14.4).value   # 3.60 V/hucre
+        self.batt_stop = self.declare_parameter('battery_stop_v', 14.0).value   # 3.50 V/hucre
+        self.batt_file = self.find_vdd_in()
+        self.batt_v = None
+        self.batt_low = False       # True: motor komutlari kesik
+        self.batt_pub = self.create_publisher(BatteryState, 'battery', 10)
+        if self.batt_file:
+            self.get_logger().info('Pil izleme acik: %s' % self.batt_file)
+            self.create_timer(1.0, self.read_battery)
+        else:
+            self.get_logger().info('Pil izleme yok (INA3221 bulunamadi; Jetson disinda normal)')
+
         self.open_port()
         self.create_timer(0.01, self.read_serial)                 # 100 Hz okuma
         self.create_timer(1.0 / self.cmd_rate, self.send_cmd)     # 20 Hz komut
@@ -141,6 +158,41 @@ class SerialBridge(Node):
         self.cmd_time = self.get_clock().now()
         self.stop_sent = False
 
+    # ================= pil =================
+    @staticmethod
+    def find_vdd_in():
+        for lab in glob.glob('/sys/bus/i2c/drivers/ina3221/*/hwmon/hwmon*/in*_label'):
+            try:
+                if open(lab).read().strip() == 'VDD_IN':
+                    return lab[:-len('_label')] + '_input'
+            except OSError:
+                pass
+        return None
+
+    def read_battery(self):
+        try:
+            v = int(open(self.batt_file).read().strip()) * 1e-3
+        except (OSError, ValueError):
+            return
+        # motor kalkislarindaki anlik dususlere takilmamak icin yavas ortalama
+        self.batt_v = v if self.batt_v is None else 0.9 * self.batt_v + 0.1 * v
+        m = BatteryState()
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.voltage = float(self.batt_v)
+        m.cell_voltage = [float(self.batt_v / 4.0)] * 4
+        m.power_supply_technology = BatteryState.POWER_SUPPLY_TECHNOLOGY_LIPO
+        m.present = True
+        self.batt_pub.publish(m)
+        if self.batt_v < self.batt_stop:
+            if not self.batt_low:
+                self.get_logger().error(
+                    'PIL BITTI: %.2f V (hucre %.2f V). Motorlar durduruldu. '
+                    'Jetson\'i kapatip pili sarj et!' % (self.batt_v, self.batt_v / 4))
+            self.batt_low = True
+        elif self.batt_v < self.batt_warn:
+            self.get_logger().warn('Pil azaliyor: %.2f V (hucre %.2f V). Sarja hazirlan.'
+                                   % (self.batt_v, self.batt_v / 4), throttle_duration_sec=30.0)
+
     def stall_check(self, now) -> bool:
         """True: motor korumasi devrede, komut gonderme."""
         if not self.stall_guard:
@@ -176,7 +228,7 @@ class SerialBridge(Node):
             return
         now = self.get_clock().now()
         age = (now - self.cmd_time).nanoseconds * 1e-9
-        if age <= self.cmd_timeout and self.stall_check(now):
+        if age <= self.cmd_timeout and (self.batt_low or self.stall_check(now)):
             self.write(make_line('V,0,0'))
             return
         if age <= self.cmd_timeout:
@@ -300,8 +352,9 @@ class SerialBridge(Node):
     def report(self):
         if self.ser is None:
             return
-        self.get_logger().info('5 s: %d odom satiri (~%.0f Hz), %d bozuk satir'
-                               % (self.n_ok, self.n_ok / 5.0, self.n_bad))
+        pil = '' if self.batt_v is None else ', pil %.2f V' % self.batt_v
+        self.get_logger().info('5 s: %d odom satiri (~%.0f Hz), %d bozuk satir%s'
+                               % (self.n_ok, self.n_ok / 5.0, self.n_bad, pil))
         self.n_ok = 0
         self.n_bad = 0
 
